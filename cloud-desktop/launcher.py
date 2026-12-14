@@ -22,11 +22,12 @@ def collector_command():
     return [sys.executable, '-u', str(ROOT / 'collector/sourcing_collector.py')]
 
 
-def start_worker():
+def start_worker(*, diagnostics=False):
     command = collector_command()
     environment = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
     return subprocess.Popen(command, cwd=Path(command[-1]).parent, stdin=subprocess.PIPE,
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                            stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT if diagnostics else subprocess.DEVNULL, text=True,
                             encoding='utf-8', env=environment,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
@@ -34,7 +35,7 @@ def start_worker():
 def main():
     if '--self-test' in sys.argv:
         try:
-            with start_worker() as worker:
+            with start_worker(diagnostics=True) as worker:
                 try:
                     output, _ = worker.communicate('{"action":"shutdown"}\n', timeout=25)
                 except subprocess.TimeoutExpired:
