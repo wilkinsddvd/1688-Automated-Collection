@@ -1,0 +1,5 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>商品图片</title><link rel="stylesheet" href="/dashboard.css"><script defer src="/product-image.js"></script><body>
+<main class="wrap image-workspace"><nav><a href="/dashboard">返回商品后台</a> · <a href="/sourcing">采集工作台</a></nav><h1>商品图片</h1><p id="product-id"></p>
+<div class="image-columns"><section class="panel inset"><h2>主图预览</h2><img id="original" alt="商品主图" hidden><p id="original-status" role="status">正在加载主图…</p><a class="refresh" id="original-download">下载主图</a></section>
+<section class="panel inset"><h2>AI 改图</h2><form id="edit-form"><label for="prompt">修改要求</label><textarea id="prompt" required maxlength="2000" rows="4" placeholder="例如：背景换成纯白，保持商品颜色、外形和比例"></textarea><p>提交后会将主图和修改要求发送给 Binbox。</p><button id="submit" type="submit" disabled>生成改图</button></form><p id="edit-status" role="status" aria-live="polite"></p><div id="result" hidden><h2>改图结果</h2><img id="edited" alt="AI 改图结果"><p><a class="refresh" id="edited-download">下载改图</a></p></div></section></div>
+</main></body></html>

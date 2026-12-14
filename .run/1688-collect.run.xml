@@ -1,0 +1,12 @@
+<component name="ProjectRunConfigurationManager">
+  <configuration default="false" name="1688 采集（理线夹）" type="PythonConfigurationType" factoryName="Python">
+    <option name="SDK_HOME" value="/opt/homebrew/Caskroom/miniconda/base/envs/crawler/bin/python" />
+    <option name="IS_MODULE_SDK" value="false" />
+    <option name="WORKING_DIRECTORY" value="$PROJECT_DIR$/1688-pilot" />
+    <option name="SCRIPT_NAME" value="$PROJECT_DIR$/1688-pilot/pilot.py" />
+    <option name="PARAMETERS" value="collect --keyword 自粘理线夹 --limit 5" />
+    <option name="MODULE_MODE" value="false" />
+    <option name="EMULATE_TERMINAL" value="true" />
+    <method v="2" />
+  </configuration>
+</component>
