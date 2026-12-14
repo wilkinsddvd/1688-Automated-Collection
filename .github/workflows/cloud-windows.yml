@@ -1,0 +1,30 @@
+name: Cloud desktop Windows x64
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'cloud-desktop/**'
+      - '.github/workflows/cloud-windows.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Install Inno Setup
+        run: choco install innosetup --version=6.4.2 --yes --no-progress --allow-downgrade
+      - name: Build and test installed application
+        run: ./cloud-desktop/build-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 1688-cloud-windows-x64
+          if-no-files-found: error
+          path: |
+            cloud-desktop/dist/1688-cloud-windows-x64-setup.exe
+            cloud-desktop/dist/SHA256SUMS.txt
