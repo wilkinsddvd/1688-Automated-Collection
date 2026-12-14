@@ -24,18 +24,27 @@ def collector_command():
 
 def start_worker():
     command = collector_command()
+    environment = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
     return subprocess.Popen(command, cwd=Path(command[-1]).parent, stdin=subprocess.PIPE,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                            encoding='utf-8', env={**os.environ, 'PYTHONIOENCODING': 'utf-8'},
+                            encoding='utf-8', env=environment,
                             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
 
 def main():
     if '--self-test' in sys.argv:
-        with start_worker() as worker:
-            output, _ = worker.communicate('{"action":"shutdown"}\n', timeout=20)
-            if worker.returncode or not any(json.loads(line).get('event') == 'ready' for line in output.splitlines()):
-                raise RuntimeError('采集器启动检查失败')
+        try:
+            with start_worker() as worker:
+                try:
+                    output, _ = worker.communicate('{"action":"shutdown"}\n', timeout=25)
+                except subprocess.TimeoutExpired:
+                    worker.kill()
+                    raise
+                if worker.returncode or not any(json.loads(line).get('event') == 'ready' for line in output.splitlines()):
+                    raise RuntimeError(f'采集器启动检查失败：退出码 {worker.returncode}，输出 {output[:300]!r}')
+        except Exception as exc:
+            Path(sys.executable).with_name('self-test-error.txt').write_text(repr(exc), encoding='utf-8')
+            raise SystemExit(1)
         return
     app = tk.Tk()
     app.title('1688 云端货源 · Windows')
