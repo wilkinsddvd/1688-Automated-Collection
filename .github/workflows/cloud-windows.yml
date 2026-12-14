@@ -18,7 +18,14 @@ jobs:
           python-version: '3.12.10'
           architecture: x64
       - name: Install Inno Setup
-        run: choco install innosetup --version=6.4.2 --yes --no-progress --allow-downgrade
+        run: |
+          $installer = Join-Path $env:RUNNER_TEMP 'innosetup-6.4.2.exe'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_2/innosetup-6.4.2.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '238e2cf82c212a3879a050e02d787283c54bcb72d5cb6070830942de56627d5b') { throw 'Inno Setup SHA-256 mismatch' }
+          $directory = Join-Path $env:RUNNER_TEMP 'Inno Setup 6.4.2'
+          $process = Start-Process $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$directory`"" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Inno Setup exited with $($process.ExitCode)" }
+          "SOURCING_ISCC=$directory\ISCC.exe" >> $env:GITHUB_ENV
       - name: Build and test installed application
         run: ./cloud-desktop/build-windows.ps1
       - uses: actions/upload-artifact@v4

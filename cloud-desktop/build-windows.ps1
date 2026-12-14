@@ -8,6 +8,7 @@ Invoke-Checked python @('-m','pip','install','-r','requirements-build.txt')
 Invoke-Checked python @('-m','PyInstaller','--clean','--noconfirm','--onefile','--name','1688-collector','collector/sourcing_collector.py')
 Invoke-Checked python @('-m','PyInstaller','--clean','--noconfirm','--onefile','--windowed','--name','1688-cloud','launcher.py')
 $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+if ($env:SOURCING_ISCC) { $iscc = $env:SOURCING_ISCC }
 Invoke-Checked $iscc @('setup.iss')
 $installDir = Join-Path ([System.IO.Path]::GetTempPath()) ('1688 CI ' + [guid]::NewGuid())
 $p = Start-Process -FilePath 'dist/1688-cloud-windows-x64-setup.exe' -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/DIR=`"$installDir`"" -PassThru -Wait
