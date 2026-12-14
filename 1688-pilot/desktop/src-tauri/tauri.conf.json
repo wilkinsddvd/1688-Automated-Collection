@@ -30,11 +30,6 @@
     "resources": {
       "resources/1688-collector.exe": "1688-collector.exe"
     },
-    "windows": {
-      "nsis": {
-        "installMode": "perUser"
-      }
-    },
     "icon": [
       "icons/icon.ico",
       "icons/icon.png"
