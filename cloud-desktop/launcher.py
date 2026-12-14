@@ -48,100 +48,180 @@ def main():
             raise SystemExit(1)
         return
     app = tk.Tk()
-    app.title('1688 云端货源 · Windows')
+    app.title('1688 智能选品工作台 · Windows')
+    app.geometry('1120x760')
     status = tk.StringVar(value='请登录软件')
     fields = {}
-    for index, (label, default) in enumerate([('软件账号', ''), ('软件密码', ''), ('搜索关键词', ''), ('页数', '1')]):
-        ttk.Label(app, text=label).grid(row=index, column=0, padx=8, pady=5)
-        fields[label] = tk.StringVar(value=default)
-        ttk.Entry(app, textvariable=fields[label], show='*' if index == 1 else '', width=42).grid(row=index, column=1, padx=8)
-    worker = None
     token = ''
+    worker = None
     events = queue.Queue()
+
+    def api_request(path, method='GET', body=None):
+        if not token:
+            raise RuntimeError('请先登录软件')
+        payload = None if body is None else json.dumps(body, ensure_ascii=False).encode()
+        headers = {'Authorization': 'Bearer ' + token}
+        if payload is not None:
+            headers['Content-Type'] = 'application/json'
+        req = Request('https://ozon.fengcv.cn/sourcing-api' + path, payload, headers, method=method)
+        with urlopen(req, timeout=20) as response:
+            return json.load(response)
 
     def login():
         payload = json.dumps({'username': fields['软件账号'].get(), 'password': fields['软件密码'].get()}).encode()
         fields['软件密码'].set('')
         def request():
+            nonlocal token
             try:
                 req = Request('https://ozon.fengcv.cn/sourcing-api/auth/login', payload, {'Content-Type': 'application/json'})
-                try:
-                    with urlopen(req, timeout=15) as response:
-                        result = json.load(response)
-                except HTTPError as exc:
-                    if exc.code != 404:
-                        raise
-                    reply = subprocess.run(
-                        [str(Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'System32/curl.exe'), '-q', '--silent', '--fail', '--noproxy',
-                         'ozon.fengcv.cn', '--resolve', 'ozon.fengcv.cn:443:211.101.247.7',
-                         '--max-time', '20', '-H', 'Content-Type: application/json', '--data-binary', '@-', req.full_url],
-                        input=payload, capture_output=True, check=True, timeout=25,
-                        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-                    result = json.loads(reply.stdout)
-                events.put(('login', result['data']['token']))
+                with urlopen(req, timeout=15) as response:
+                    result = json.load(response)
+                token = result['data']['token']
+                events.put(('login', '软件登录成功。可管理品类、查看商品或启动 Edge 采集。'))
             except Exception as exc:
                 events.put(('status', f'软件登录失败：{exc}'))
         threading.Thread(target=request, daemon=True).start()
 
-    def send(action, **params):
+    def start_worker(diagnostics=False):
         nonlocal worker
+        if worker is None or worker.poll() is not None:
+            worker = globals()['start_worker'](diagnostics=diagnostics)
+            def read(process):
+                for line in process.stdout:
+                    try:
+                        event = json.loads(line)
+                        events.put(('status', event.get('message') or {'completed': f"采集完成：{event.get('received', 0)} 件", 'stopped': '采集已停止'}.get(event.get('event'), '正在采集…')))
+                    except (ValueError, TypeError):
+                        continue
+                events.put(('status', '采集器已退出'))
+            threading.Thread(target=read, args=(worker,), daemon=True).start()
+        return worker
+
+    def send(action, **params):
         try:
-            if not token:
-                raise RuntimeError('请先登录软件')
-            if worker is None or worker.poll() is not None:
-                worker = start_worker()
-                def read(process):
-                    for line in process.stdout:
-                        try:
-                            event = json.loads(line)
-                            events.put(('status', event.get('message') or {
-                                'detail_started': f"正在读取：{event.get('title', '')}",
-                                'uploaded': f"已上传 {event.get('total', 0)} 件",
-                                'completed': f"采集完成：{event.get('received', 0)} 件",
-                                'stopped': '采集已停止',
-                            }.get(event['event'], '正在采集…')))
-                        except (ValueError, KeyError):
-                            continue
-                    events.put(('status', '采集器已退出'))
-                threading.Thread(target=read, args=(worker,), daemon=True).start()
-            worker.stdin.write(json.dumps({'action': action, **params}) + '\n')
-            worker.stdin.flush()
-        except Exception as exc:
-            status.set(str(exc))
+            if not token: raise RuntimeError('请先登录软件')
+            process = start_worker()
+            process.stdin.write(json.dumps({'action': action, **params}, ensure_ascii=False) + '\n')
+            process.stdin.flush()
+        except Exception as exc: status.set(str(exc))
 
     def collect():
-        try:
-            pages = int(fields['页数'].get())
-        except ValueError:
-            status.set('请输入整数页数')
-            return
+        try: pages = int(fields['页数'].get())
+        except ValueError: status.set('请输入整数页数'); return
         send('collect', keyword=fields['搜索关键词'].get(), pages=pages, token=token)
+
+    def refresh_products():
+        try:
+            result = api_request('/products?q=' + fields.get('商品搜索', tk.StringVar()).get())
+            rows.delete(*rows.get_children())
+            for item in result.get('data', {}).get('items', []):
+                rows.insert('', 'end', values=(item.get('offer_id',''), item.get('title',''), item.get('price',''), item.get('source',''), item.get('offer_url') or item.get('url','')))
+            product_count.set(f"共 {result.get('data', {}).get('total', 0)} 条")
+        except Exception as exc: status.set(f'商品加载失败：{exc}')
+
+    def show_detail():
+        selected = rows.selection()
+        if not selected: return
+        offer_id = rows.item(selected[0], 'values')[0]
+        try: item = api_request('/products/' + offer_id).get('data', {})
+        except Exception as exc: status.set(str(exc)); return
+        win = tk.Toplevel(app); win.title('商品详情'); win.geometry('760x620')
+        text = tk.Text(win, wrap='word'); text.pack(fill='both', expand=True, padx=8, pady=8)
+        text.insert('1.0', json.dumps(item, ensure_ascii=False, indent=2)); text.configure(state='disabled')
+
+    def delete_product():
+        selected = rows.selection()
+        if not selected: return
+        offer_id = rows.item(selected[0], 'values')[0]
+        try: api_request('/products/' + offer_id, 'DELETE'); refresh_products()
+        except Exception as exc: status.set(f'删除失败：{exc}')
+
+    def refresh_categories():
+        try:
+            result = api_request('/categories').get('data', {}).get('items', [])
+            category_box['values'] = [f"{x['id']} · {x['name']}" for x in result]
+            category_rows.delete(*category_rows.get_children())
+            for x in result: category_rows.insert('', 'end', values=(x['id'], x['name'], x['keyword'], x.get('default_pages', 1), x.get('description','')))
+        except Exception as exc: status.set(f'品类加载失败：{exc}')
 
     def poll():
         nonlocal token
         while not events.empty():
-            key, value = events.get_nowait()
-            if key == 'login':
-                token = value
-                status.set('软件登录成功，请启动 Edge')
-            else:
-                status.set(value)
+            key, value = events.get_nowait(); status.set(value)
+            if key == 'login': refresh_categories(); refresh_products()
         app.after(100, poll)
+
+    for index, (label, default) in enumerate([('软件账号', ''), ('软件密码', ''), ('搜索关键词', ''), ('页数', '1')]):
+        fields[label] = tk.StringVar(value=default)
+
+    notebook = ttk.Notebook(app); notebook.pack(fill='both', expand=True, padx=10, pady=8)
+    collect_tab = ttk.Frame(notebook); product_tab = ttk.Frame(notebook); category_tab = ttk.Frame(notebook)
+    notebook.add(collect_tab, text='货源采集'); notebook.add(product_tab, text='商品后台'); notebook.add(category_tab, text='品类管理')
+    for index, label in enumerate(['软件账号','软件密码','搜索关键词','页数']):
+        ttk.Label(collect_tab, text=label).grid(row=index, column=0, padx=10, pady=8, sticky='w')
+        ttk.Entry(collect_tab, textvariable=fields[label], show='*' if label == '软件密码' else '', width=48).grid(row=index, column=1, padx=10, pady=8, sticky='w')
+    ttk.Button(collect_tab, text='登录软件', command=login).grid(row=4, column=0, padx=10, pady=12)
+    ttk.Button(collect_tab, text='启动 Edge 并登录 1688', command=lambda: send('start_login')).grid(row=4, column=1, sticky='w')
+    ttk.Button(collect_tab, text='我已登录，开始采集', command=collect).grid(row=5, column=0, padx=10, pady=8)
+    ttk.Button(collect_tab, text='停止采集', command=lambda: send('stop')).grid(row=5, column=1, sticky='w')
+    ttk.Label(collect_tab, textvariable=status, wraplength=850).grid(row=6, columnspan=3, padx=10, pady=20, sticky='w')
+
+    product_count = tk.StringVar(value='未加载')
+    product_toolbar = ttk.Frame(product_tab); product_toolbar.pack(fill='x', padx=8, pady=8)
+    ttk.Label(product_toolbar, text='搜索').pack(side='left'); fields['商品搜索'] = tk.StringVar(); ttk.Entry(product_toolbar, textvariable=fields['商品搜索'], width=35).pack(side='left', padx=6)
+    ttk.Button(product_toolbar, text='刷新', command=refresh_products).pack(side='left'); ttk.Button(product_toolbar, text='查看详情', command=show_detail).pack(side='left', padx=5); ttk.Button(product_toolbar, text='删除商品', command=delete_product).pack(side='left'); ttk.Label(product_toolbar, textvariable=product_count).pack(side='right')
+    rows = ttk.Treeview(product_tab, columns=('id','title','price','source','url'), show='headings')
+    for col, title, width in [('id','商品编号',110),('title','商品名称',300),('price','价格',100),('source','货源',160),('url','商品链接',360)]: rows.heading(col, text=title); rows.column(col, width=width)
+    rows.pack(fill='both', expand=True, padx=8, pady=8)
+
+    category_rows = ttk.Treeview(category_tab, columns=('id','name','keyword','pages','desc'), show='headings')
+    for col, title, width in [('id','ID',60),('name','品类',180),('keyword','搜索关键词',280),('pages','页数',80),('desc','说明',320)]: category_rows.heading(col, text=title); category_rows.column(col, width=width)
+    category_rows.pack(fill='both', expand=True, padx=8, pady=8)
+    ttk.Button(category_tab, text='刷新品类', command=refresh_categories).pack(anchor='w', padx=8, pady=5)
+    def category_form(existing=None):
+        win = tk.Toplevel(app); win.title('编辑品类' if existing else '新增品类'); win.geometry('480x360')
+        values = existing or {'name':'','keyword':'','default_pages':1,'default_delay':3,'description':''}
+        vars_ = {key: tk.StringVar(value=str(values.get(key, ''))) for key in ('name','keyword','default_pages','default_delay','description')}
+        for i, key in enumerate(('name','keyword','default_pages','default_delay','description')):
+            ttk.Label(win, text={'name':'品类名称','keyword':'关键词','default_pages':'默认页数','default_delay':'翻页间隔','description':'说明'}[key]).grid(row=i,column=0,padx=10,pady=8,sticky='w')
+            ttk.Entry(win, textvariable=vars_[key], width=42).grid(row=i,column=1,padx=10,pady=8)
+        def save():
+            try:
+                body = {'name': vars_['name'].get(), 'keyword': vars_['keyword'].get(), 'default_pages': int(vars_['default_pages'].get()), 'default_delay': float(vars_['default_delay'].get()), 'description': vars_['description'].get()}
+                path = '/categories' + (f"/{existing['id']}" if existing else '')
+                api_request(path, 'PUT' if existing else 'POST', body); win.destroy(); refresh_categories()
+            except Exception as exc: status.set(f'品类保存失败：{exc}')
+        ttk.Button(win,text='保存',command=save).grid(row=6,column=1,pady=12,sticky='e')
+
+    def selected_category():
+        chosen = category_rows.selection()
+        if not chosen: return None
+        vals = category_rows.item(chosen[0], 'values')
+        return {'id': vals[0], 'name': vals[1], 'keyword': vals[2], 'default_pages': vals[3], 'description': vals[4]}
+
+    def edit_category():
+        item = selected_category()
+        if item: category_form(item)
+
+    def delete_category():
+        item = selected_category()
+        if not item: return
+        try: api_request('/categories/' + str(item['id']), 'DELETE'); refresh_categories()
+        except Exception as exc: status.set(f'品类删除失败：{exc}')
+
+    category_actions = ttk.Frame(category_tab); category_actions.pack(fill='x', padx=8, pady=5)
+    ttk.Button(category_actions, text='新增品类', command=category_form).pack(side='left')
+    ttk.Button(category_actions, text='编辑品类', command=edit_category).pack(side='left', padx=5)
+    ttk.Button(category_actions, text='删除品类', command=delete_category).pack(side='left')
+    category_box = ttk.Combobox(collect_tab, state='readonly', width=34); category_box.grid(row=2, column=2, padx=10, pady=8)
+    ttk.Label(collect_tab, text='云端品类').grid(row=2, column=3, padx=5)
 
     def close():
         if worker is not None and worker.poll() is None:
-            send('shutdown')
+            try: worker.stdin.write('{"action":"shutdown"}\n'); worker.stdin.flush()
+            except Exception: pass
         app.destroy()
-
-    buttons = ttk.Frame(app)
-    buttons.grid(row=4, columnspan=2, pady=12)
-    for label, command in [('登录软件', login), ('启动 Edge', lambda: send('start_login')),
-                           ('已登录，开始采集', collect), ('停止', lambda: send('stop'))]:
-        ttk.Button(buttons, text=label, command=command).pack(side='left', padx=3)
-    ttk.Label(app, textvariable=status, wraplength=450).grid(row=5, columnspan=2, pady=8)
-    app.protocol('WM_DELETE_WINDOW', close)
-    poll()
-    app.mainloop()
+    app.protocol('WM_DELETE_WINDOW', close); poll(); app.mainloop()
 
 
 if __name__ == '__main__':
