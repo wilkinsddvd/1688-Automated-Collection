@@ -22,6 +22,11 @@ from selenium.common.exceptions import WebDriverException
 from selenium.webdriver.edge.options import Options
 
 IS_WINDOWS = os.name == "nt"
+# Frozen Windows subprocesses may inherit the console code page (often cp1252).
+# The desktop launcher consumes JSON-lines as UTF-8, so force a Unicode-safe stream.
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+
 APP_DATA = (
     Path(os.getenv("LOCALAPPDATA", str(Path.home() / "AppData/Local"))) / "1688Cloud"
     if IS_WINDOWS else Path.home() / "Library/Application Support/1688Cloud"
