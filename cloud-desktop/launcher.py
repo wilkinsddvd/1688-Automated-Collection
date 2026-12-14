@@ -5,9 +5,10 @@ import queue
 import subprocess
 import sys
 import threading
+import webbrowser
 import tkinter as tk
 from tkinter import ttk, messagebox
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -59,6 +60,8 @@ def main():
     product_cache = {}
     category_cache = {}
     delay = 3.0
+    product_page = 1
+    product_total = 0
 
     def api_request(path, method='GET', body=None):
         if not token:
@@ -115,14 +118,16 @@ def main():
         send('collect', keyword=fields['搜索关键词'].get(), pages=pages, delay=delay, token=token)
 
     def refresh_products():
+        nonlocal product_total
         try:
-            result = api_request('/products?' + urlencode({'q': fields['商品搜索'].get()}))
+            result = api_request('/products?' + urlencode({'q': fields['商品搜索'].get(), 'page': product_page}))
             product_cache.clear()
             rows.delete(*rows.get_children())
             for item in result.get('data', {}).get('items', []):
                 product_cache[str(item['offer_id'])] = item
                 rows.insert('', 'end', values=(item.get('offer_id',''), item.get('title',''), item.get('price',''), item.get('source',''), item.get('offer_url') or item.get('url','')))
-            product_count.set(f"共 {result.get('data', {}).get('total', 0)} 条")
+            product_total = result['data']['total']
+            product_count.set(f"第 {product_page} 页 · 共 {product_total} 条")
         except Exception as exc: status.set(f'商品加载失败：{exc}')
 
     def show_detail():
@@ -136,8 +141,49 @@ def main():
             item = product_cache[str(offer_id)]
         except Exception as exc: status.set(str(exc)); return
         win = tk.Toplevel(app); win.title('商品详情'); win.geometry('760x620')
-        text = tk.Text(win, wrap='word'); text.pack(fill='both', expand=True, padx=8, pady=8)
-        text.insert('1.0', json.dumps(item, ensure_ascii=False, indent=2)); text.configure(state='disabled')
+        toolbar = ttk.Frame(win)
+        toolbar.pack(fill='x', padx=8, pady=8)
+        ttk.Button(toolbar, text='打开 1688 商品页', command=lambda: webbrowser.open(
+            f'https://detail.1688.com/offer/{offer_id}.html')).pack(side='left')
+        images = []
+        for value in [item.get('image_url'), *(item.get('detail_images') or [])]:
+            if not isinstance(value, str):
+                continue
+            try:
+                url = urlsplit(value)
+                host = url.hostname or ''
+            except ValueError:
+                continue
+            if url.scheme == 'https' and (host == 'alicdn.com' or host.endswith('.alicdn.com')) and value not in images:
+                images.append(value)
+        if images:
+            gallery = ttk.Combobox(toolbar, state='readonly', values=[f'图片 {i+1}' for i in range(len(images))])
+            gallery.current(0)
+            gallery.pack(side='left', padx=8)
+            ttk.Button(toolbar, text='查看原图', command=lambda: webbrowser.open(images[gallery.current()])).pack(side='left')
+        body = ttk.Frame(win)
+        body.pack(fill='both', expand=True, padx=8, pady=8)
+        scroll = ttk.Scrollbar(body)
+        scroll.pack(side='right', fill='y')
+        text = tk.Text(body, wrap='word', yscrollcommand=scroll.set)
+        text.pack(fill='both', expand=True)
+        scroll.config(command=text.yview)
+        for key, label in [('title','商品名称'), ('price','价格'), ('source','货源'), ('moq','起批量'),
+                           ('description','商品详情'), ('attributes','商品属性'), ('skus','商品规格'),
+                           ('measurements','尺寸、体积和重量')]:
+            value = item.get(key)
+            if isinstance(value, list):
+                value = '\n'.join(' · '.join(f'{name}：{entry}' for name, entry in row.items())
+                                  for row in value if isinstance(row, dict))
+            text.insert('end', f'{label}\n{value or "暂无数据"}\n\n')
+        text.configure(state='disabled')
+
+    def change_product_page(step):
+        nonlocal product_page
+        target = 1 if step == 0 else product_page + step
+        if 1 <= target <= max(1, (product_total + 49) // 50):
+            product_page = target
+            refresh_products()
 
     def delete_product():
         selected = rows.selection()
@@ -184,10 +230,13 @@ def main():
     product_count = tk.StringVar(value='未加载')
     product_toolbar = ttk.Frame(product_tab); product_toolbar.pack(fill='x', padx=8, pady=8)
     ttk.Label(product_toolbar, text='搜索').pack(side='left'); fields['商品搜索'] = tk.StringVar(); ttk.Entry(product_toolbar, textvariable=fields['商品搜索'], width=35).pack(side='left', padx=6)
-    ttk.Button(product_toolbar, text='刷新', command=refresh_products).pack(side='left'); ttk.Button(product_toolbar, text='查看详情', command=show_detail).pack(side='left', padx=5); ttk.Button(product_toolbar, text='删除商品', command=delete_product).pack(side='left'); ttk.Label(product_toolbar, textvariable=product_count).pack(side='right')
+    ttk.Button(product_toolbar, text='查询', command=lambda: change_product_page(0)).pack(side='left'); ttk.Button(product_toolbar, text='查看详情', command=show_detail).pack(side='left', padx=5); ttk.Button(product_toolbar, text='删除商品', command=delete_product).pack(side='left'); ttk.Label(product_toolbar, textvariable=product_count).pack(side='right')
     rows = ttk.Treeview(product_tab, columns=('id','title','price','source','url'), show='headings')
     for col, title, width in [('id','商品编号',110),('title','商品名称',300),('price','价格',100),('source','货源',160),('url','商品链接',360)]: rows.heading(col, text=title); rows.column(col, width=width)
     rows.pack(fill='both', expand=True, padx=8, pady=8)
+    pager = ttk.Frame(product_tab); pager.pack(pady=5)
+    ttk.Button(pager, text='上一页', command=lambda: change_product_page(-1)).pack(side='left')
+    ttk.Button(pager, text='下一页', command=lambda: change_product_page(1)).pack(side='left')
 
     category_rows = ttk.Treeview(category_tab, columns=('id','name','keyword','pages','desc'), show='headings')
     for col, title, width in [('id','ID',60),('name','品类',180),('keyword','搜索关键词',280),('pages','页数',80),('desc','说明',320)]: category_rows.heading(col, text=title); category_rows.column(col, width=width)
