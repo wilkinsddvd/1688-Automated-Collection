@@ -6,7 +6,8 @@ import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 
@@ -55,6 +56,9 @@ def main():
     token = ''
     worker = None
     events = queue.Queue()
+    product_cache = {}
+    category_cache = {}
+    delay = 3.0
 
     def api_request(path, method='GET', body=None):
         if not token:
@@ -108,13 +112,15 @@ def main():
     def collect():
         try: pages = int(fields['页数'].get())
         except ValueError: status.set('请输入整数页数'); return
-        send('collect', keyword=fields['搜索关键词'].get(), pages=pages, token=token)
+        send('collect', keyword=fields['搜索关键词'].get(), pages=pages, delay=delay, token=token)
 
     def refresh_products():
         try:
-            result = api_request('/products?q=' + fields.get('商品搜索', tk.StringVar()).get())
+            result = api_request('/products?' + urlencode({'q': fields['商品搜索'].get()}))
+            product_cache.clear()
             rows.delete(*rows.get_children())
             for item in result.get('data', {}).get('items', []):
+                product_cache[str(item['offer_id'])] = item
                 rows.insert('', 'end', values=(item.get('offer_id',''), item.get('title',''), item.get('price',''), item.get('source',''), item.get('offer_url') or item.get('url','')))
             product_count.set(f"共 {result.get('data', {}).get('total', 0)} 条")
         except Exception as exc: status.set(f'商品加载失败：{exc}')
@@ -124,6 +130,10 @@ def main():
         if not selected: return
         offer_id = rows.item(selected[0], 'values')[0]
         try: item = api_request('/products/' + offer_id).get('data', {})
+        except HTTPError as exc:
+            if exc.code != 404 or str(offer_id) not in product_cache:
+                status.set(str(exc)); return
+            item = product_cache[str(offer_id)]
         except Exception as exc: status.set(str(exc)); return
         win = tk.Toplevel(app); win.title('商品详情'); win.geometry('760x620')
         text = tk.Text(win, wrap='word'); text.pack(fill='both', expand=True, padx=8, pady=8)
@@ -133,12 +143,17 @@ def main():
         selected = rows.selection()
         if not selected: return
         offer_id = rows.item(selected[0], 'values')[0]
+        if not messagebox.askyesno('删除商品', f'确定删除商品 {offer_id}？'):
+            return
         try: api_request('/products/' + offer_id, 'DELETE'); refresh_products()
         except Exception as exc: status.set(f'删除失败：{exc}')
 
     def refresh_categories():
         try:
             result = api_request('/categories').get('data', {}).get('items', [])
+            category_cache.clear()
+            category_cache.update({str(x['id']): x for x in result})
+            category_box.set('')
             category_box['values'] = [f"{x['id']} · {x['name']}" for x in result]
             category_rows.delete(*category_rows.get_children())
             for x in result: category_rows.insert('', 'end', values=(x['id'], x['name'], x['keyword'], x.get('default_pages', 1), x.get('description','')))
@@ -197,7 +212,7 @@ def main():
         chosen = category_rows.selection()
         if not chosen: return None
         vals = category_rows.item(chosen[0], 'values')
-        return {'id': vals[0], 'name': vals[1], 'keyword': vals[2], 'default_pages': vals[3], 'description': vals[4]}
+        return category_cache.get(str(vals[0]))
 
     def edit_category():
         item = selected_category()
@@ -206,6 +221,8 @@ def main():
     def delete_category():
         item = selected_category()
         if not item: return
+        if not messagebox.askyesno('删除品类', f"确定删除品类 {item['name']}？"):
+            return
         try: api_request('/categories/' + str(item['id']), 'DELETE'); refresh_categories()
         except Exception as exc: status.set(f'品类删除失败：{exc}')
 
@@ -215,6 +232,17 @@ def main():
     ttk.Button(category_actions, text='删除品类', command=delete_category).pack(side='left')
     category_box = ttk.Combobox(collect_tab, state='readonly', width=34); category_box.grid(row=2, column=2, padx=10, pady=8)
     ttk.Label(collect_tab, text='云端品类').grid(row=2, column=3, padx=5)
+
+    def apply_category(_event):
+        nonlocal delay
+        item = category_cache.get(category_box.get().split(' · ', 1)[0])
+        if item:
+            fields['搜索关键词'].set(item['keyword'])
+            fields['页数'].set(str(item['default_pages']))
+            delay = float(item['default_delay'])
+
+    category_box.bind('<<ComboboxSelected>>', apply_category)
+    ttk.Label(app, textvariable=status, wraplength=950).pack(fill='x', padx=10, pady=5)
 
     def close():
         if worker is not None and worker.poll() is None:
