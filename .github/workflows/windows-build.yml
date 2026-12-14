@@ -23,6 +23,7 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install -r requirements.txt 'pyinstaller>=6.12,<7'
+          python -m unittest -v test_edge_controller.py
           python -m PyInstaller --clean --noconfirm collector.spec
           & ./dist/1688-collector.exe --help
           if ($LASTEXITCODE -ne 0) { throw 'Packaged collector did not start' }
@@ -70,5 +71,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "1688 Windows x64 预览版 $GITHUB_REF_NAME" \
-            --notes 'Windows x64 预览版。包含 Selenium 采集器，无需安装浏览器插件或 Python。首次使用需要 Edge、网络和人工登录 1688。安装包未签名；云端部署与自动更新尚未验证。' \
+            --notes 'Windows x64 修复版。采集器会忽略 PATH 中的旧版 msedgedriver，由 Selenium Manager 匹配当前 Edge；无需手动删除旧驱动。无需安装浏览器插件或 Python。首次使用需要 Edge、网络和人工登录 1688。安装包未签名；云端部署与自动更新尚未验证。' \
             release/1688-sourcing-windows-x64.msi release/1688-sourcing-windows-x64-setup.exe release/SHA256SUMS.txt
