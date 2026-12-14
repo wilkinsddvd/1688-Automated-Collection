@@ -24,7 +24,7 @@ def collector_command():
     return [sys.executable, '-u', str(ROOT / 'collector/sourcing_collector.py')]
 
 
-def start_worker(*, diagnostics=False):
+def spawn_collector(*, diagnostics=False):
     command = collector_command()
     environment = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYINSTALLER_RESET_ENVIRONMENT": "1"}
     return subprocess.Popen(command, cwd=Path(command[-1]).parent, stdin=subprocess.PIPE,
@@ -37,7 +37,7 @@ def start_worker(*, diagnostics=False):
 def main():
     if '--self-test' in sys.argv:
         try:
-            with start_worker(diagnostics=True) as worker:
+            with spawn_collector(diagnostics=True) as worker:
                 try:
                     output, _ = worker.communicate('{"action":"shutdown"}\n', timeout=25)
                 except subprocess.TimeoutExpired:
@@ -90,10 +90,10 @@ def main():
                 events.put(('status', f'软件登录失败：{exc}'))
         threading.Thread(target=request, daemon=True).start()
 
-    def start_worker(diagnostics=False):
+    def ensure_worker():
         nonlocal worker
         if worker is None or worker.poll() is not None:
-            worker = globals()['start_worker'](diagnostics=diagnostics)
+            worker = spawn_collector()
             def read(process):
                 for line in process.stdout:
                     try:
@@ -108,7 +108,7 @@ def main():
     def send(action, **params):
         try:
             if not token: raise RuntimeError('请先登录软件')
-            process = start_worker()
+            process = ensure_worker()
             process.stdin.write(json.dumps({'action': action, **params}, ensure_ascii=False) + '\n')
             process.stdin.flush()
         except Exception as exc: status.set(str(exc))
