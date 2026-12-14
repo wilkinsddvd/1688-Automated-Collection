@@ -62,6 +62,7 @@ def main():
     delay = 3.0
     product_page = 1
     product_total = 0
+    run_cache = {}
 
     def api_request(path, method='GET', body=None):
         if not token:
@@ -115,12 +116,24 @@ def main():
     def collect():
         try: pages = int(fields['页数'].get())
         except ValueError: status.set('请输入整数页数'); return
-        send('collect', keyword=fields['搜索关键词'].get(), pages=pages, delay=delay, token=token)
+        selected = category_cache.get(category_box.get().split(' · ', 1)[0]) if category_box.get() else None
+        send('collect', keyword=fields['搜索关键词'].get(), pages=pages, delay=delay, token=token,
+             category_id=selected.get('id') if selected else None,
+             category_name=selected.get('name', '') if selected else '')
+
+    def selected_filters():
+        params = {'q': fields['商品搜索'].get(), 'page': product_page}
+        if fields['日期起'].get().strip(): params['date_from'] = fields['日期起'].get().strip()
+        if fields['日期止'].get().strip(): params['date_to'] = fields['日期止'].get().strip()
+        if fields['记录批次'].get().strip(): params['run_id'] = fields['记录批次'].get().strip()
+        category = category_cache.get(fields['商品品类'].get().split(' · ', 1)[0]) if fields['商品品类'].get() else None
+        if category: params['category_id'] = category['id']
+        return params
 
     def refresh_products():
         nonlocal product_total
         try:
-            result = api_request('/products?' + urlencode({'q': fields['商品搜索'].get(), 'page': product_page}))
+            result = api_request('/products?' + urlencode(selected_filters()))
             product_cache.clear()
             rows.delete(*rows.get_children())
             for item in result.get('data', {}).get('items', []):
@@ -129,6 +142,29 @@ def main():
             product_total = result['data']['total']
             product_count.set(f"第 {product_page} 页 · 共 {product_total} 条")
         except Exception as exc: status.set(f'商品加载失败：{exc}')
+
+    def refresh_runs():
+        try:
+            params = {}
+            if fields['日期起'].get().strip(): params['date_from'] = fields['日期起'].get().strip()
+            if fields['日期止'].get().strip(): params['date_to'] = fields['日期止'].get().strip()
+            category = category_cache.get(fields['商品品类'].get().split(' · ', 1)[0]) if fields['商品品类'].get() else None
+            if category: params['category_id'] = category['id']
+            result = api_request('/collection-runs?' + urlencode(params))
+            run_cache.clear(); run_rows.delete(*run_rows.get_children())
+            for item in result.get('data', {}).get('items', []):
+                run_cache[item['run_id']] = item
+                run_rows.insert('', 'end', values=(item.get('run_id',''), item.get('started_at',''), item.get('category_name') or '未分类', item.get('keyword',''), item.get('product_count',0)))
+            run_count.set(f"共 {result.get('data', {}).get('total', 0)} 次采集")
+        except Exception as exc: status.set(f'采集记录加载失败：{exc}')
+
+    def filter_by_run():
+        selected = run_rows.selection()
+        if not selected: return
+        run_id = str(run_rows.item(selected[0], 'values')[0])
+        fields['记录批次'].set(run_id)
+        notebook.select(product_tab)
+        change_product_page(0)
 
     def show_detail():
         selected = rows.selection()
@@ -200,7 +236,9 @@ def main():
             category_cache.clear()
             category_cache.update({str(x['id']): x for x in result})
             category_box.set('')
-            category_box['values'] = [f"{x['id']} · {x['name']}" for x in result]
+            options = [''] + [f"{x['id']} · {x['name']}" for x in result]
+            category_box['values'] = options
+            fields['商品品类_box']['values'] = options
             category_rows.delete(*category_rows.get_children())
             for x in result: category_rows.insert('', 'end', values=(x['id'], x['name'], x['keyword'], x.get('default_pages', 1), x.get('description','')))
         except Exception as exc: status.set(f'品类加载失败：{exc}')
@@ -209,15 +247,21 @@ def main():
         nonlocal token
         while not events.empty():
             key, value = events.get_nowait(); status.set(value)
-            if key == 'login': refresh_categories(); refresh_products()
+            if key == 'login': refresh_categories(); refresh_products(); refresh_runs()
         app.after(100, poll)
 
     for index, (label, default) in enumerate([('软件账号', ''), ('软件密码', ''), ('搜索关键词', ''), ('页数', '1')]):
         fields[label] = tk.StringVar(value=default)
+    fields['商品品类'] = tk.StringVar()
+    fields['商品品类_box'] = None
+    fields['日期起'] = tk.StringVar()
+    fields['日期止'] = tk.StringVar()
+    fields['记录批次'] = tk.StringVar()
+    fields['商品搜索'] = tk.StringVar()
 
     notebook = ttk.Notebook(app); notebook.pack(fill='both', expand=True, padx=10, pady=8)
-    collect_tab = ttk.Frame(notebook); product_tab = ttk.Frame(notebook); category_tab = ttk.Frame(notebook)
-    notebook.add(collect_tab, text='货源采集'); notebook.add(product_tab, text='商品后台'); notebook.add(category_tab, text='品类管理')
+    collect_tab = ttk.Frame(notebook); product_tab = ttk.Frame(notebook); category_tab = ttk.Frame(notebook); runs_tab = ttk.Frame(notebook)
+    notebook.add(collect_tab, text='货源采集'); notebook.add(product_tab, text='商品后台'); notebook.add(category_tab, text='品类管理'); notebook.add(runs_tab, text='采集记录')
     for index, label in enumerate(['软件账号','软件密码','搜索关键词','页数']):
         ttk.Label(collect_tab, text=label).grid(row=index, column=0, padx=10, pady=8, sticky='w')
         ttk.Entry(collect_tab, textvariable=fields[label], show='*' if label == '软件密码' else '', width=48).grid(row=index, column=1, padx=10, pady=8, sticky='w')
@@ -229,14 +273,26 @@ def main():
 
     product_count = tk.StringVar(value='未加载')
     product_toolbar = ttk.Frame(product_tab); product_toolbar.pack(fill='x', padx=8, pady=8)
-    ttk.Label(product_toolbar, text='搜索').pack(side='left'); fields['商品搜索'] = tk.StringVar(); ttk.Entry(product_toolbar, textvariable=fields['商品搜索'], width=35).pack(side='left', padx=6)
-    ttk.Button(product_toolbar, text='查询', command=lambda: change_product_page(0)).pack(side='left'); ttk.Button(product_toolbar, text='查看详情', command=show_detail).pack(side='left', padx=5); ttk.Button(product_toolbar, text='删除商品', command=delete_product).pack(side='left'); ttk.Label(product_toolbar, textvariable=product_count).pack(side='right')
+    ttk.Label(product_toolbar, text='名称').pack(side='left'); ttk.Entry(product_toolbar, textvariable=fields['商品搜索'], width=20).pack(side='left', padx=4)
+    ttk.Label(product_toolbar, text='品类').pack(side='left'); fields['商品品类_box'] = ttk.Combobox(product_toolbar, textvariable=fields['商品品类'], state='readonly', width=18); fields['商品品类_box'].pack(side='left', padx=4)
+    ttk.Label(product_toolbar, text='起始日').pack(side='left'); ttk.Entry(product_toolbar, textvariable=fields['日期起'], width=11).pack(side='left', padx=3)
+    ttk.Label(product_toolbar, text='结束日').pack(side='left'); ttk.Entry(product_toolbar, textvariable=fields['日期止'], width=11).pack(side='left', padx=3)
+    ttk.Entry(product_toolbar, textvariable=fields['记录批次'], width=18).pack(side='left', padx=3)
+    ttk.Button(product_toolbar, text='查询', command=lambda: change_product_page(0)).pack(side='left'); ttk.Button(product_toolbar, text='详情', command=show_detail).pack(side='left', padx=5); ttk.Button(product_toolbar, text='删除', command=delete_product).pack(side='left'); ttk.Label(product_toolbar, textvariable=product_count).pack(side='right')
     rows = ttk.Treeview(product_tab, columns=('id','title','price','source','url'), show='headings')
     for col, title, width in [('id','商品编号',110),('title','商品名称',300),('price','价格',100),('source','货源',160),('url','商品链接',360)]: rows.heading(col, text=title); rows.column(col, width=width)
     rows.pack(fill='both', expand=True, padx=8, pady=8)
     pager = ttk.Frame(product_tab); pager.pack(pady=5)
     ttk.Button(pager, text='上一页', command=lambda: change_product_page(-1)).pack(side='left')
     ttk.Button(pager, text='下一页', command=lambda: change_product_page(1)).pack(side='left')
+
+    runs_toolbar = ttk.Frame(runs_tab); runs_toolbar.pack(fill='x', padx=8, pady=8)
+    ttk.Button(runs_toolbar, text='刷新采集记录', command=refresh_runs).pack(side='left')
+    ttk.Button(runs_toolbar, text='查看该批商品', command=filter_by_run).pack(side='left', padx=6)
+    run_count = tk.StringVar(value='未加载'); ttk.Label(runs_toolbar, textvariable=run_count).pack(side='right')
+    run_rows = ttk.Treeview(runs_tab, columns=('run_id','started','category','keyword','count'), show='headings')
+    for col, title, width in [('run_id','采集批次',270),('started','时间',190),('category','品类',150),('keyword','关键词',240),('count','商品数',80)]: run_rows.heading(col, text=title); run_rows.column(col, width=width)
+    run_rows.pack(fill='both', expand=True, padx=8, pady=8)
 
     category_rows = ttk.Treeview(category_tab, columns=('id','name','keyword','pages','desc'), show='headings')
     for col, title, width in [('id','ID',60),('name','品类',180),('keyword','搜索关键词',280),('pages','页数',80),('desc','说明',320)]: category_rows.heading(col, text=title); category_rows.column(col, width=width)

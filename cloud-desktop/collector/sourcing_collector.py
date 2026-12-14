@@ -806,6 +806,8 @@ class Worker:
         max_items = max(1, min(2000, int(command.get("max_items", 500))))
         delay = max(1.0, min(30.0, float(command.get("delay", 3))))
         token = str(command.get("token", ""))
+        category_id = command.get("category_id")
+        category_name = str(command.get("category_name", ""))[:100]
         if not keyword:
             self.send("error", message="请输入 1688 搜索关键词。")
             return
@@ -881,7 +883,8 @@ class Worker:
                     break
                 for start in range(0, len(items), 200):
                     chunk = items[start:start + 200]
-                    body = {"run_id": run_id, "keyword": keyword[:120], "page": page, "items": chunk}
+                    body = {"run_id": run_id, "keyword": keyword[:120], "page": page,
+                            "category_id": category_id, "category_name": category_name, "items": chunk}
                     data = self.upload_with_retry(token, body, page, run_id)
                     total_received += len(chunk)
                     total_inserted += int(data.get("inserted", 0))
